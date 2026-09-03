@@ -69,6 +69,7 @@ function resolveArtifacts(arguments_) {
       translationTasksPath: join(targetPath, "formula-translation-tasks.json"),
       inventoryPath: join(targetPath, "workbook-inventory.json"),
       styleEvidencePath: join(targetPath, "workbook-style-evidence.json"),
+      signaturePath: join(targetPath, "model-signature.json"),
     };
   }
 
@@ -85,6 +86,7 @@ function resolveArtifacts(arguments_) {
     translationTasksPath: join(dirname(targetPath), "formula-translation-tasks.json"),
     inventoryPath: join(dirname(targetPath), "workbook-inventory.json"),
     styleEvidencePath: join(dirname(targetPath), "workbook-style-evidence.json"),
+    signaturePath: join(dirname(targetPath), "model-signature.json"),
   };
 }
 
@@ -121,8 +123,8 @@ function isLocalPath(value) {
   );
 }
 
-function checkPrivacy({ databasePath, reportPath, translationTasksPath, inventoryPath, styleEvidencePath }) {
-  const jsonPaths = [databasePath, translationTasksPath, inventoryPath, styleEvidencePath]
+function checkPrivacy({ databasePath, reportPath, translationTasksPath, inventoryPath, styleEvidencePath, signaturePath }) {
+  const jsonPaths = [databasePath, translationTasksPath, inventoryPath, styleEvidencePath, signaturePath]
     .filter((path) => existsSync(path) && statSync(path).isFile());
   let valid = true;
   let database;
@@ -181,6 +183,77 @@ function checkPrivacy({ databasePath, reportPath, translationTasksPath, inventor
 
   if (valid) console.log("VALID extraction package privacy boundary");
   return valid;
+}
+
+function checkModelSignature(signaturePath, databasePath) {
+  // Optional sidecar: when present it must agree with the database it describes.
+  if (!existsSync(signaturePath)) return true;
+  if (!existsSync(databasePath) || !statSync(databasePath).isFile()) return false;
+  try {
+    const database = JSON.parse(readFileSync(databasePath, "utf8"));
+    const signature = JSON.parse(readFileSync(signaturePath, "utf8"));
+    if (signature?.format !== "financial-model-signature@0.1") {
+      fail(`${signaturePath} must use financial-model-signature@0.1.`);
+      return false;
+    }
+    const points = new Map();
+    for (const series of database.observationSeries ?? []) {
+      for (const point of series.points ?? []) points.set(point.id, point);
+    }
+    const status = new Map((database.transformations ?? []).map((item) => [item.id, item.status]));
+    const kindOf = (point) => {
+      if (point.transformationId) return status.get(point.transformationId) === "supported" ? "derived" : "inputs";
+      return point.actuality === "estimate" ? "parameters" : "buffers";
+    };
+    let valid = true;
+    const seen = new Set();
+    for (const kind of ["parameters", "buffers", "inputs", "derived"]) {
+      const items = signature[kind];
+      if (!Array.isArray(items)) {
+        fail(`${signaturePath} must list ${kind} as an array.`);
+        return false;
+      }
+      for (const item of items) {
+        const point = points.get(item?.observationId);
+        if (!point) {
+          fail(`${signaturePath} ${kind} references unknown observation ${item?.observationId}.`);
+          valid = false;
+          continue;
+        }
+        if (seen.has(point.id)) {
+          fail(`${signaturePath} lists ${point.id} under more than one kind.`);
+          valid = false;
+        }
+        seen.add(point.id);
+        const expected = kindOf(point);
+        if (expected !== kind) {
+          fail(`${signaturePath} lists ${point.id} as ${kind}; the database classifies it as ${expected}.`);
+          valid = false;
+        }
+      }
+      if (signature.counts?.[kind] !== items.length) {
+        fail(`${signaturePath} counts.${kind} does not match its list.`);
+        valid = false;
+      }
+    }
+    if (seen.size !== points.size) {
+      fail(`${signaturePath} classifies ${seen.size} observations; the database has ${points.size}.`);
+      valid = false;
+    }
+    for (const output of signature.outputs ?? []) {
+      if (!points.has(output?.observationId)) {
+        fail(`${signaturePath} output references unknown observation ${output?.observationId}.`);
+        valid = false;
+      }
+    }
+    if (valid) {
+      console.log(`VALID ${signaturePath} signature (${signature.counts.parameters} parameters, ${signature.counts.outputs} outputs)`);
+    }
+    return valid;
+  } catch (cause) {
+    fail(`Could not validate ${signaturePath}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    return false;
+  }
 }
 
 function checkFormulaTranslationTasks(tasksPath, databasePath) {
@@ -430,14 +503,15 @@ function checkDatabase(databasePath) {
 }
 
 const artifacts = resolveArtifacts(process.argv.slice(2));
-const { databasePath, reportPath, translationTasksPath } = artifacts;
+const { databasePath, reportPath, translationTasksPath, signaturePath } = artifacts;
 const reportIsValid = checkReport(reportPath, databasePath);
 const databaseIsValid = checkDatabase(databasePath);
 const attentionGuidanceIsValid = checkAttentionGuidance(databasePath);
 const translationTasksAreValid = checkFormulaTranslationTasks(translationTasksPath, databasePath);
+const signatureIsValid = checkModelSignature(signaturePath, databasePath);
 const privacyIsValid = checkPrivacy(artifacts);
 
-if (!reportIsValid || !databaseIsValid || !attentionGuidanceIsValid || !translationTasksAreValid || !privacyIsValid) {
+if (!reportIsValid || !databaseIsValid || !attentionGuidanceIsValid || !translationTasksAreValid || !signatureIsValid || !privacyIsValid) {
   process.exitCode = 1;
 } else {
   console.log("PASS extraction package matches the viewer contract and report format.");

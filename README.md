@@ -66,7 +66,7 @@ model-db.json
 extraction-report.md
 ```
 
-The mapped XLSX extractor writes a complete five-file bundle by also preserving `workbook-inventory.json`, `workbook-style-evidence.json`, and `formula-translation-tasks.json`. Other extraction paths must include the translation-task file whenever an opaque formula remains.
+The mapped XLSX extractor writes a complete six-file bundle by also preserving `workbook-inventory.json`, `workbook-style-evidence.json`, `formula-translation-tasks.json`, and `model-signature.json` (the node classification an update agent reads: editable parameters, frozen buffers, imported inputs, derived formulas, and declared review-surface outputs). Other extraction paths must include the translation-task file whenever an opaque formula remains.
 
 Validate the complete package, then compile it into a local static viewer and run the Playwright review loop:
 
