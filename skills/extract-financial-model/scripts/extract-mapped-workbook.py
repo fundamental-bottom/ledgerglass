@@ -45,6 +45,10 @@ def main() -> int:
             f"{json.dumps(result.formula_translation_tasks, ensure_ascii=False, indent=2)}\n",
             encoding="utf-8",
         )
+        (arguments.output / "model-signature.json").write_text(
+            f"{json.dumps(result.signature, ensure_ascii=False, indent=2)}\n",
+            encoding="utf-8",
+        )
     except Exception as cause:  # CLI boundary: provide one concise diagnostic.
         print(f"ERROR Extraction failed: {cause}", file=sys.stderr)
         return 1
@@ -72,6 +76,8 @@ def main() -> int:
         f"metrics={len(result.database['metrics'])} observations={observation_count} "
         f"transformations={len(result.database['transformations'])} unresolved={len(result.database['unresolvedItems'])}"
         f" formulaTranslationTasks={len(result.formula_translation_tasks['items'])}"
+        f" parameters={result.signature['counts']['parameters']}"
+        f" outputs={result.signature['counts']['outputs']}"
     )
     return 0
 

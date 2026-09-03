@@ -80,7 +80,7 @@ Treat `schema.ts` as the contract authority. The JSON Schema is generated from i
    - Avoid speculative anomaly scoring. Open an action only when you can state the observed inconsistency, its impact, and a concrete repair/check.
 
 7. Emit and validate.
-   - For mapped XLSX extraction, write the complete five-file bundle: `model-db.json`, `extraction-report.md`, `workbook-inventory.json`, `workbook-style-evidence.json`, and `formula-translation-tasks.json`.
+   - For mapped XLSX extraction, write the complete six-file bundle: `model-db.json`, `extraction-report.md`, `workbook-inventory.json`, `workbook-style-evidence.json`, `formula-translation-tasks.json`, and `model-signature.json` (which nodes are editable parameters, frozen buffers, imported inputs, or derived, plus the declared review-surface outputs).
    - For other extraction paths, the minimum package is `model-db.json` plus `extraction-report.md`; also emit `formula-translation-tasks.json` whenever an opaque formula remains, and preserve inventory/style evidence whenever the source pipeline produces it.
    - While iterating on the database, run `npm run validate -- path/to/model-db.json` for fast object-level repair output.
    - Before reporting completion, run `npm run extraction:check -- path/to/output-directory`. This loads `model-db.json` through the viewer's runtime contract and checks that `extraction-report.md` has every required, non-empty section in contract order.

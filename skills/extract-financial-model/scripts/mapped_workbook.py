@@ -306,6 +306,7 @@ class ExtractionResult:
     inventory: dict[str, Any]
     style_evidence: dict[str, Any]
     formula_translation_tasks: dict[str, Any]
+    signature: dict[str, Any]
 
 
 class MappedWorkbookExtractor:
@@ -692,6 +693,7 @@ class MappedWorkbookExtractor:
             section_metric_parent_ids = deepcopy(section["metricParentIds"])
             for mapped_metric in section["metrics"]:
                 metric = self._canonical_metric(mapped_metric)
+                metric.setdefault("description", f"{metric['name']} — {section['title']}")
                 observations_before = len(self.database["observations"])
                 for assignment in self._assignments_by_metric[metric["id"]]:
                     period_id = assignment["periodId"]
@@ -998,6 +1000,7 @@ class MappedWorkbookExtractor:
             "items": formula_translation_items,
         }
         self._finalize_database(formula_translation_items)
+        signature = self._signature()
         return ExtractionResult(
             self.database,
             self._report(
@@ -1006,11 +1009,99 @@ class MappedWorkbookExtractor:
                 comments_used,
                 unmapped_comments,
                 style_evidence,
+                signature,
             ),
             inventory,
             style_evidence,
             formula_translation_tasks,
+            signature,
         )
+
+    def _signature(self) -> dict[str, Any]:
+        """Classify every observation the way a graph signature does, so an update agent can
+        fetch the nodes it may change without reading the whole database.
+
+        parameters  literal values in estimate periods — the only nodes an update may change
+        buffers     literal values in actual periods — frozen history
+        inputs      opaque formulas — values imported from outside the canonical graph
+        derived     supported formulas — recomputed, never edited
+        outputs     mapped observations inside the map's declared ``signature.outputs`` ranges
+        """
+        status = {item["id"]: item["status"] for item in self.database["transformations"]}
+        metrics = {item["id"]: item for item in self.database["metrics"]}
+        periods = {item["id"]: item for item in self.database["periods"]}
+        locators = {
+            record["targetId"]: record.get("locator", {})
+            for record in self.database["provenanceRecords"]
+        }
+        kinds: dict[str, list[dict[str, Any]]] = {
+            "parameters": [], "buffers": [], "inputs": [], "derived": [],
+        }
+        observation_by_cell: dict[str, str] = {}
+        for series in self.database["observationSeries"]:
+            metric = metrics[series["metricId"]]
+            for point in series["points"]:
+                locator = locators.get(point["id"], {})
+                cell = (
+                    _cell_key(locator["sheet"], locator["cell"])
+                    if locator.get("sheet") and locator.get("cell")
+                    else None
+                )
+                if cell:
+                    observation_by_cell[cell] = point["id"]
+                transformation_id = point.get("transformationId")
+                if transformation_id:
+                    kind = "derived" if status.get(transformation_id) == "supported" else "inputs"
+                else:
+                    kind = "parameters" if point["actuality"] == "estimate" else "buffers"
+                entry: dict[str, Any] = {
+                    "observationId": point["id"],
+                    "metricId": series["metricId"],
+                    "periodId": point["periodId"],
+                    "cell": cell,
+                }
+                if kind == "parameters":
+                    entry.update({
+                        "name": metric["name"],
+                        "periodLabel": periods[point["periodId"]]["label"],
+                        "dataType": metric["dataType"],
+                        "unit": metric.get("unit"),
+                        "description": metric.get("description"),
+                        "value": point["value"],
+                    })
+                kinds[kind].append(entry)
+
+        declared = self.mapping.get("signature", {}).get("outputs", [])
+        outputs: list[dict[str, Any]] = []
+        for value in declared:
+            locator = _mapped_locator(value, self.sheet_name, kind="range")
+            span = locator["range"]
+            start, end = span.split(":", 1) if ":" in span else (span, span)
+            for coordinate in expand_cell_range(start, end):
+                key = _cell_key(locator["sheet"], coordinate)
+                if key in observation_by_cell:
+                    outputs.append({"observationId": observation_by_cell[key], "cell": key})
+        if declared and not outputs:
+            raise ValueError("signature.outputs did not resolve to any mapped observation")
+
+        return {
+            "format": "financial-model-signature@0.1",
+            "modelId": self.database["models"][0]["id"],
+            "sourceArtifactId": self.mapping["sourceArtifact"]["id"],
+            "extractionRunId": self.mapping["extractionRun"]["id"],
+            "kinds": {
+                "parameters": "literal values in estimate periods; the only nodes an update may change",
+                "buffers": "literal values in actual periods; frozen history",
+                "inputs": "opaque formulas; values imported from outside the canonical graph",
+                "derived": "supported formulas; recomputed from parameters, never edited",
+            },
+            "counts": {kind: len(items) for kind, items in kinds.items()} | {"outputs": len(outputs)},
+            "outputs": outputs,
+            "parameters": kinds["parameters"],
+            "buffers": kinds["buffers"],
+            "inputs": kinds["inputs"],
+            "derived": kinds["derived"],
+        }
 
     def _finalize_database(self, formula_translation_items: list[dict[str, Any]]) -> None:
         """Collapse cell-level builder records into the canonical model-db@0.3 contract."""
@@ -1471,6 +1562,7 @@ class MappedWorkbookExtractor:
         comments_used: set[str],
         unmapped_comments: list[str],
         style_evidence: dict[str, Any],
+        signature: dict[str, Any] | None = None,
     ) -> str:
         counts = {key: len(self.database[key]) for key in (
             "entities", "metrics", "transformations", "relationships",
@@ -1519,6 +1611,11 @@ class MappedWorkbookExtractor:
             "", "## Object counts", "",
             f"- 1 model; {counts['entities']} entity; {counts['metrics']} metrics; {counts['observations']} observations; {counts['transformations']} transformations; {counts['relationships']} relationships.",
             f"- {sum(len(item['sections']) for item in self.database['tablePresentations'])} table-presentation sections across {len(self.database['tablePresentations'])} worksheet views; {counts['assumptions']} assumptions; {counts['decisions']} decisions; {attention['needs_review']} items need review; {attention['action_required']} require action.",
+            *([
+                f"- Signature (`model-signature.json`): {signature['counts']['parameters']} parameters (estimate-period inputs an update may change), "
+                f"{signature['counts']['buffers']} buffers (frozen actual-period inputs), {signature['counts']['inputs']} imported inputs (opaque), "
+                f"{signature['counts']['derived']} derived; {signature['counts']['outputs']} declared outputs."
+            ] if signature else []),
             "", "## Table presentation", "",
         ])
         lines.extend(

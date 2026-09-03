@@ -716,6 +716,35 @@ class WorkbookToolTests(unittest.TestCase):
             self.assertEqual(result.formula_translation_tasks["items"], [])
             self.assertIn("2 formulas were auto-translated", result.report)
 
+    def test_signature_classifies_nodes_and_resolves_declared_outputs(self) -> None:
+        with TemporaryDirectory() as directory:
+            workbook = Path(directory) / "fixture.xlsx"
+            write_fixture(workbook)
+            signed = mapping()
+            signed["signature"] = {"outputs": ["A2:C2"]}
+
+            signature = MappedWorkbookExtractor(workbook, signed).extract().signature
+
+            self.assertEqual(signature["format"], "financial-model-signature@0.1")
+            self.assertEqual(
+                signature["counts"],
+                {"parameters": 1, "buffers": 1, "inputs": 0, "derived": 2, "outputs": 2},
+            )
+            [parameter] = signature["parameters"]
+            self.assertEqual(
+                (parameter["cell"], parameter["periodId"], parameter["value"]),
+                ("Model!C1", "period_fy2025", 3),
+            )
+            # Metrics without a mapped description still get one an agent can read.
+            self.assertEqual(parameter["description"], "Input — Test")
+            self.assertEqual(signature["buffers"][0]["cell"], "Model!B1")
+            self.assertEqual({item["cell"] for item in signature["outputs"]}, {"Model!B2", "Model!C2"})
+
+            # A declared output range that covers no mapped cell is a map defect, not an empty list.
+            signed["signature"] = {"outputs": ["Z9:Z9"]}
+            with self.assertRaisesRegex(ValueError, "signature.outputs"):
+                MappedWorkbookExtractor(workbook, signed).extract()
+
     def test_mapped_sections_can_be_partitioned_into_worksheet_presentations(self) -> None:
         with TemporaryDirectory() as directory:
             workbook = Path(directory) / "fixture.xlsx"
