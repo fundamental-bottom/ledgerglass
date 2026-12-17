@@ -8,7 +8,7 @@ The project is intentionally narrower than Excel: it does not execute macros, pr
 
 ## Quick start
 
-Requires Node.js 22.12 or newer.
+Use Node.js 26.15.1 (`.nvmrc`) for local development. CI selects the latest 26.x release at or above 26.15.1.
 
 ```sh
 npm install
